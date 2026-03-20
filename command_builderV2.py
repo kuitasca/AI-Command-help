@@ -79,7 +79,22 @@ class CommandBuilder:
         title_words = title.split()
         query_words = query.split()
 
-        overlap = sum(1 for w in query_words if w in title_words)
+        # Direct word overlap
+        matched_query = set(i for i, w in enumerate(query_words) if w in title_words)
+        overlap = len(matched_query)
+
+        # Check consecutive query words that form a hyphenated title token
+        # e.g., query "from topography" → matches title token "from-topography"
+        for i in range(len(query_words)):
+            if i in matched_query:
+                continue
+            for length in range(2, min(4, len(query_words) - i + 1)):
+                joined = "-".join(query_words[i:i + length])
+                if joined in title_words:
+                    new_indices = set(range(i, i + length)) - matched_query
+                    matched_query |= new_indices
+                    overlap += len(new_indices)
+                    break
 
         if overlap == 0:
             return 0
@@ -91,7 +106,7 @@ class CommandBuilder:
         elif query in title:
             score += 30
 
-        # mild penalty for extra unmatched words
+        # mild penalty for extra unmatched title words
         score -= max(0, len(title_words) - overlap)
 
         return score

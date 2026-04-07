@@ -30,27 +30,41 @@ class CommandBuilder:
             self.tree = json.load(f)
 
     # -----------------------------
-    # Public entry point
+    # Public entry point — returns list of match dicts
     # -----------------------------
-    def handle(self, user_input):
+    def handle(self, user_input, top_n=5, min_score=10):
         query_words = normalize(user_input).split()
         matches = self._search(self.tree, query_words)
 
-        if not matches:
-            return None
+        results = []
+        seen_urls = set()
 
-        node, path, score = matches[0]
+        for node, path_nodes, score in matches:
+            if score < min_score:
+                break
+            if len(results) >= top_n:
+                break
 
-        command = self._build_command_from_node(path, node)
-        source = node.get("helpUrl", "")
+            source = node.get("helpUrl", "")
+            if source in seen_urls:
+                continue
+            seen_urls.add(source)
 
-        return {
-            "command": command,
-            "source": source
-        }
+            clean_name = self._build_clean_name(path_nodes)
+            syntax = self._build_syntax(path_nodes)
+
+            results.append({
+                "command": clean_name,
+                "syntax": syntax,
+                "source": source,
+                "score": score,
+            })
+
+        return results if results else None
 
     # -----------------------------
     # Search tree
+    # path is a list of (title_str, node_dict) tuples
     # -----------------------------
     def _search(self, node, query_words, path=None):
         if path is None:
@@ -59,9 +73,9 @@ class CommandBuilder:
         matches = []
 
         title = normalize(node.get("title", ""))
-        new_path = path + ([title] if title else [])
+        new_path = path + ([(title, node)] if title else [])
 
-        path_text = " ".join(new_path).strip()
+        path_text = " ".join(t for t, _ in new_path).strip()
         query_text = " ".join(query_words)
 
         score = self._score_match(path_text, query_text)
@@ -112,18 +126,35 @@ class CommandBuilder:
         return score
 
     # -----------------------------
-    # Build command with typed placeholders
+    # Clean command name — first keyword token of each path node
+    # e.g. ["zone b keyword", "list f keyword", "stress"] → "zone list stress"
     # -----------------------------
-    def _build_command_from_node(self, path, node):
-        base = " ".join(filter(None, path)).strip()
+    def _build_clean_name(self, path_nodes):
+        parts = []
+        for title, node in path_nodes:
+            first = title.strip().split()[0] if title.strip() else ""
+            if first:
+                parts.append(first)
+        return " ".join(parts)
 
-        inputs = node.get("inputs", [])
-        rendered_inputs = [self._format_input(inp) for inp in inputs]
-
-        if rendered_inputs:
-            return f"{base} " + " ".join(rendered_inputs)
-
-        return base
+    # -----------------------------
+    # Full syntax — each node contributes its keyword + its own inputs
+    # e.g. zone → "zone", list <keyword> → "list <keyword>", stress → "stress"
+    # result: "zone list <keyword> stress"
+    # -----------------------------
+    def _build_syntax(self, path_nodes):
+        parts = []
+        for title, node in path_nodes:
+            first = title.strip().split()[0] if title.strip() else ""
+            if not first:
+                continue
+            inputs = node.get("inputs", [])
+            rendered = [self._format_input(inp) for inp in inputs]
+            if rendered:
+                parts.append(first + " " + " ".join(rendered))
+            else:
+                parts.append(first)
+        return " ".join(parts)
 
     def _format_input(self, inp):
         input_type = inp.get("type", "value")

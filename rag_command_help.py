@@ -1,5 +1,7 @@
 import os
 import re
+import sys
+sys.stdout.reconfigure(encoding="utf-8")
 from bs4 import BeautifulSoup
 
 from chromadb import PersistentClient
@@ -21,6 +23,8 @@ VECTOR_DB =  os.path.join(os.path.dirname(__file__), "vector_db")
 EMBED_MODEL = "all-MiniLM-L6-v2"
 OLLAMA_MODEL = "qwen3-coder:30b"
 OLLAMA_URL = "http://localhost:11434/api/chat"
+
+# "https://geobot.itascasoftware.com/commands"
 
 ############################################
 # LOAD HTML AND SPLIT INTO CHUNKS
@@ -216,28 +220,11 @@ def ask_loop(collection):
         keywords = extract_keywords_with_llm(question)
         normalized_input = " ".join(keywords)
         print("DEBUG keywords:", normalized_input)
-        result = builder.handle(normalized_input)
+        matches = builder.handle(normalized_input)
 
-        if isinstance(result, dict):
-
-            command = result["command"]
-            source = result["source"]
-
-            # 2️⃣ Use command as query for RAG
-            results = collection.query(
-                query_texts=[command],
-                n_results=3
-            )
-
-            context = "\n\n".join(results["documents"][0])
-
-            final = format_final_answer(command, context, source)
-
-            print(final)
-            continue
-
-        elif isinstance(result, str):
-            print(result)
+        if matches:
+            for match in matches:
+                print(format_final_answer(match["command"], match["syntax"], match["source"]))
             continue
 
         # 3️⃣ Fallback → normal RAG
@@ -302,14 +289,12 @@ def ask_llm(question, context):
 ############################################
 # final answer
 ############################################
-def format_final_answer(command, context, source=None):
-
-    explanation = context.split("\n")[0][:300]
+def format_final_answer(command, syntax, source=None):
 
     result = f"\n✅ Command:\n{command}\n"
 
-    if explanation:
-        result += f"\n📘 Explanation:\n{explanation}\n"
+    if syntax and syntax != command:
+        result += f"\n✅ Description:\n{syntax}\n"
 
     if source:
         result += f"\n🔗 Documentation:\n{source}\n"
@@ -335,6 +320,7 @@ def extract_keywords_with_llm(user_input):
     - Reorder keywords into correct command order (widest scope first)
     - KEEP hyphenated keywords exactly as written
     - DO NOT split names like ball-zone, from-topography, component-id
+    - CORRECT spelling mistakes in technical terms (e.g. "acumulate" → "accumulate", "stres" → "stress")
     - Output ONLY words separated by spaces
     - NO explanations
 
@@ -354,6 +340,15 @@ def extract_keywords_with_llm(user_input):
 
     Input: zone generate using from topography
     Output: zone generate from-topography
+
+    Input: stress acumulate
+    Output: accumulate-stress
+
+    Input: ball acumulate stress
+    Output: ball accumulate-stress
+
+    Input: zone stres list
+    Output: zone list stress
 
     Now:
 

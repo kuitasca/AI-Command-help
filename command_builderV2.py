@@ -63,6 +63,36 @@ class CommandBuilder:
         return results if results else None
 
     # -----------------------------
+    # Public entry point — returns matched nodes with all JSON properties
+    # Children preserved as-is from JSON (not forced to empty)
+    # No computed fields (clean_name, syntax, score removed)
+    # -----------------------------
+    def handle2(self, user_input, top_n=5, min_score=10):
+        query_words = normalize(user_input).split()
+        matches = self._search(self.tree, query_words)
+
+        results = []
+        seen_urls = set()
+
+        for node, path_nodes, score in matches:
+            if score < min_score:
+                break
+            if len(results) >= top_n:
+                break
+
+            source = node.get("helpUrl", "")
+            if source in seen_urls:
+                continue
+            seen_urls.add(source)
+
+            # Return the node directly with all its properties
+            # Create a copy to avoid modifying the original
+            result = dict(node)
+            results.append(result)
+
+        return results if results else None
+
+    # -----------------------------
     # Search tree
     # path is a list of (title_str, node_dict) tuples
     # -----------------------------

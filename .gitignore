@@ -1,3 +1,4 @@
+.env
 /doc
 commands.json
 out_commands.txt

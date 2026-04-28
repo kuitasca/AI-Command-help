@@ -239,33 +239,23 @@ def build_commands_index(arg):
     Each document is a command path for semantic search.
     """
     commands_docs = []
-    command_metadata = {}
     doc_id_counter = [0]
 
     def traverse(node, path_keywords):
         cmdname = node.get("cmdname", "").strip()
-        
+
         current_path = append_cmd_token(path_keywords, cmdname)
         command_str = " ".join(current_path)
 
         first_token = cmdname.split()[0].strip() if cmdname else ""
 
         if cmdname and first_token.lower() != "root":
-            # Create searchable document
             doc_text = (
                 f"Command Path: {command_str}\n"
                 f"Command Name: {cmdname}\n"
                 f"Keywords: {command_str} {cmdname}"
             )
             commands_docs.append(doc_text)
-            
-            # Store metadata
-            doc_id = str(doc_id_counter[0])
-            command_metadata[doc_id] = {
-                "path": command_str,
-                "title": cmdname,
-                "node_title": cmdname
-            }
             doc_id_counter[0] += 1
 
         for child in node.get("children", []):
@@ -304,11 +294,6 @@ def build_commands_index(arg):
         batch_ids = [str(x) for x in range(i, i+len(batch_docs))]
         collection.add(documents=batch_docs, ids=batch_ids)
         print(f"Indexed commands batch {i}")
-
-    # Save metadata
-    metadata_file = "commands_metadata.json" if arg == "isCommands" else "fish_metadata.json"
-    with open(metadata_file, "w", encoding="utf-8") as f:
-        json.dump(command_metadata, f, ensure_ascii=False, indent=2)
 
     return collection
 

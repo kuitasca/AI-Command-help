@@ -439,20 +439,33 @@ def normalize_extracted_keywords(keywords, db=None):
                 normalized.append(kw)
     return list(dict.fromkeys(normalized))
 
+def lookup_helpurl_by_cmdname_path(path_str, tree):
+    """Walk the cmdname tree to find helpUrl for a space-separated command path."""
+    tokens = path_str.lower().split()
+    node = tree
+    found_url = ""
+    for token in tokens:
+        for child in node.get("children", []):
+            first = child.get("cmdname", "").split()[0].lower()
+            if first == token:
+                node = child
+                url = child.get("helpUrl", "")
+                if url and url != "noop":
+                    found_url = url
+                break
+    return found_url
+
 def enrich_with_tree(paths, db_type):
-    """Resolve command path strings through CommandBuilder to get syntax + helpUrl."""
+    """Resolve command path strings through the JSON tree to get helpUrl."""
+    b = builder if db_type == "commands" else builderFish
     enriched = []
     seen = set()
-    b = builder if db_type == "commands" else builderFish
     for path in paths:
-        matches = b.handle(path, top_n=1, min_score=1)
-        if matches:
-            m = matches[0]
-            if m["source"] not in seen:
-                seen.add(m["source"])
-                enriched.append(m)
-        else:
-            enriched.append({"command": path, "syntax": path, "source": "", "score": 0})
+        url = lookup_helpurl_by_cmdname_path(path, b.tree)
+        key = url or path
+        if key not in seen:
+            seen.add(key)
+            enriched.append({"command": path, "syntax": path, "source": url, "score": 0})
     return enriched
 
 ############################################
@@ -929,11 +942,27 @@ def health():
 class AskRequest(BaseModel):
     query: Optional[str] = None
 
+def build_local_explanation(commands, doc_context, query):
+    """Format local retrieval results when OpenAI is unavailable."""
+    lines = ["[Offline mode — OpenAI unavailable]\n"]
+    if commands:
+        lines.append(f"Commands related to '{query}':")
+        for c in (commands[:5] if isinstance(commands, list) else []):
+            name = c["command"] if isinstance(c, dict) else c
+            src = c.get("source", "") if isinstance(c, dict) else ""
+            lines.append("  • " + name + (f"  ({src})" if src else ""))
+    else:
+        lines.append(f"No commands matched '{query}'.")
+    if doc_context:
+        cleaned = doc_context.replace("Documentation context:\n", "").strip()
+        lines.append(f"\nRelevant documentation:\n{cleaned[:800]}")
+    return "\n".join(lines)
+
 @app.post("/ask")
 def ask(
     req: Optional[AskRequest] = None,
     db: Optional[str] = Query(None)):
-    
+
     """
     Unified endpoint that returns commands + explanation in one JSON response.
     
@@ -982,6 +1011,9 @@ def ask(
         print(f"\n=== Processing query: {question} ===")
 
         keywords = extract_keywords_with_llm(question)
+        if not keywords or (len(keywords) == 1 and keywords[0].startswith("Error")):
+            print("[KEYWORDS] LLM unavailable, using raw query as fallback")
+            keywords = question.lower().split()
         filtered_keywords = normalize_extracted_keywords(keywords, db_type)
 
         if filtered_keywords:
@@ -1012,7 +1044,7 @@ def ask(
 
         # Step 2b: Enrich path strings with CommandBuilder (syntax + helpUrl)
         print("[STEP 2b] Enriching results with CommandBuilder...")
-        commands = enrich_with_tree(raw_commands, db_type) if raw_commands else []
+        commands = enrich_with_tree(raw_commands, db_type) if raw_commands is not None else []
         print(f"  → Enriched {len(commands)} commands")
 
         # Step 3: Retrieve documentation context from vector db
@@ -1053,9 +1085,14 @@ def ask(
         answer = ask_openai(question, explanation_context)
         print(f"[LLM] Response: {answer[:100] if answer else 'None'}...")
 
-        if not answer:
-            print("[ERROR] ask_openai returned empty/None!")
-            answer = "Unable to generate explanation."
+        offline_mode = False
+        if not answer or answer.startswith("Error:"):
+            if answer:
+                print(f"[OFFLINE] OpenAI error: {answer[:80]}")
+            else:
+                print("[ERROR] ask_openai returned empty/None!")
+            answer = build_local_explanation(commands, doc_context, normalized_input)
+            offline_mode = True
 
         conversation.append({"role": "user", "content": question})
         conversation.append({"role": "assistant", "content": answer})
@@ -1067,7 +1104,8 @@ def ask(
             "has_commands": bool(commands),
             "explanation": answer,
             "count": len(commands),
-            "results": commands
+            "results": commands,
+            "offline": offline_mode
         }
         print(f"[SUCCESS] Response prepared with explanation length: {len(answer) if answer else 0}")
         print(f"[/ask] done total={ts() - t0:.3f}s", flush=True)

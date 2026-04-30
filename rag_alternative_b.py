@@ -439,6 +439,22 @@ def normalize_extracted_keywords(keywords, db=None):
                 normalized.append(kw)
     return list(dict.fromkeys(normalized))
 
+def lookup_helpurl_by_cmdname_path(path_str, tree):
+    """Walk the cmdname tree to find helpUrl for a space-separated command path."""
+    tokens = path_str.lower().split()
+    node = tree
+    found_url = ""
+    for token in tokens:
+        for child in node.get("children", []):
+            first = child.get("cmdname", "").split()[0].lower()
+            if first == token:
+                node = child
+                url = child.get("helpUrl", "")
+                if url and url != "noop":
+                    found_url = url
+                break
+    return found_url
+
 def get_context_from_vector_db_filtered(keywords_str, doc_collection, helpPath_filter, top_n=3):
     """Query doc DB filtered by helpPath metadata for targeted documentation."""
     try:
@@ -928,6 +944,22 @@ def health():
 class AskRequest(BaseModel):
     query: Optional[str] = None
 
+def build_local_explanation(commands, doc_context, query):
+    """Format local retrieval results when OpenAI is unavailable."""
+    lines = ["[Offline mode — OpenAI unavailable]\n"]
+    if commands:
+        lines.append(f"Commands related to '{query}':")
+        for c in (commands[:5] if isinstance(commands, list) else []):
+            name = c["command"] if isinstance(c, dict) else c
+            src = c.get("source", "") if isinstance(c, dict) else ""
+            lines.append("  • " + name + (f"  ({src})" if src else ""))
+    else:
+        lines.append(f"No commands matched '{query}'.")
+    if doc_context:
+        cleaned = doc_context.replace("Documentation context:\n", "").strip()
+        lines.append(f"\nRelevant documentation:\n{cleaned[:800]}")
+    return "\n".join(lines)
+
 @app.post("/ask")
 def ask(
     req: Optional[AskRequest] = None,
@@ -981,6 +1013,9 @@ def ask(
         print(f"\n=== Processing query: {question} ===")
 
         keywords = extract_keywords_with_llm(question)
+        if not keywords or (len(keywords) == 1 and keywords[0].startswith("Error")):
+            print("[KEYWORDS] LLM unavailable, using raw query as fallback")
+            keywords = question.lower().split()
         filtered_keywords = normalize_extracted_keywords(keywords, db_type)
 
         if filtered_keywords:
@@ -989,21 +1024,28 @@ def ask(
             normalized_input = " ".join(keywords)
 
         print(f"[KEYWORDS] Extracted: {normalized_input}")
-        
-        # Step 2: Try CommandBuilder first (fast, deterministic tree traversal)
-        print("[STEP 2] Trying CommandBuilder as primary resolver...")
+
+        # Step 2: Vector search, then resolve helpUrls via cmdname tree
+        print("[STEP 2] Running vector search + cmdname tree resolution...")
         b = builder if db_type == "commands" else builderFish
         doc_col = _documentation_collection if db_type == "commands" else _fish_documentation_collection
-        tree_matches = b.handle(normalized_input, top_n=5, min_score=10)
+        vec_col = _commands_collection if db_type == "commands" else _fish_collection
+
+        raw_paths = search_commands_optimized(normalized_input, vec_col, top_n=10)
+        tree_matches = []
+        if raw_paths:
+            for path in raw_paths:
+                url = lookup_helpurl_by_cmdname_path(path, b.tree)
+                if url:
+                    tree_matches.append({"command": path, "syntax": path, "source": url, "score": 0})
 
         commands = []
         doc_context = None
 
         if tree_matches:
-            print(f"  → CommandBuilder found {len(tree_matches)} matches (primary path)")
-            commands = tree_matches  # list of {command, syntax, source, score}
+            print(f"  → Tree resolved {len(tree_matches)} matches with helpUrl (primary path)")
+            commands = tree_matches
 
-            # Pull targeted documentation for top match
             top_source = tree_matches[0]["source"]
             print(f"[STEP 3] Retrieving targeted documentation for: {top_source}")
             doc_context = get_context_from_vector_db_filtered(
@@ -1013,10 +1055,7 @@ def ask(
                 top_n=3
             )
         else:
-            # Fallback: vector search + keyword filter
-            print("  → No tree match; falling back to vector search")
-            vec_col = _commands_collection if db_type == "commands" else _fish_collection
-            raw_paths = search_commands_optimized(normalized_input, vec_col, top_n=10)
+            print("  → No tree match; using raw vector results")
             commands = [{"command": p, "syntax": p, "source": "", "score": 0} for p in (raw_paths or [])]
             print(f"[COMMANDS] Fallback found {len(commands)} candidates")
 
@@ -1043,9 +1082,14 @@ def ask(
         answer = ask_openai(question, explanation_context)
         print(f"[LLM] Response: {answer[:100] if answer else 'None'}...")
 
-        if not answer:
-            print("[ERROR] ask_openai returned empty/None!")
-            answer = "Unable to generate explanation."
+        offline_mode = False
+        if not answer or answer.startswith("Error:"):
+            if answer:
+                print(f"[OFFLINE] OpenAI error: {answer[:80]}")
+            else:
+                print("[ERROR] ask_openai returned empty/None!")
+            answer = build_local_explanation(commands, doc_context, normalized_input)
+            offline_mode = True
 
         conversation.append({"role": "user", "content": question})
         conversation.append({"role": "assistant", "content": answer})
@@ -1057,7 +1101,8 @@ def ask(
             "has_commands": bool(commands),
             "explanation": answer,
             "count": len(commands),
-            "results": commands
+            "results": commands,
+            "offline": offline_mode
         }
         print(f"[SUCCESS] Response prepared with explanation length: {len(answer) if answer else 0}")
         print(f"[/ask] done total={ts() - t0:.3f}s", flush=True)

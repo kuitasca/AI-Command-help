@@ -912,6 +912,22 @@ def health():
 class AskRequest(BaseModel):
     query: Optional[str] = None
 
+def build_local_explanation(commands, doc_context, query):
+    """Format local retrieval results when OpenAI is unavailable."""
+    lines = ["[Offline mode — OpenAI unavailable]\n"]
+    if commands:
+        lines.append(f"Commands related to '{query}':")
+        for c in (commands[:5] if isinstance(commands, list) else []):
+            name = c["command"] if isinstance(c, dict) else c
+            src = c.get("source", "") if isinstance(c, dict) else ""
+            lines.append("  • " + name + (f"  ({src})" if src else ""))
+    else:
+        lines.append(f"No commands matched '{query}'.")
+    if doc_context:
+        cleaned = doc_context.replace("Documentation context:\n", "").strip()
+        lines.append(f"\nRelevant documentation:\n{cleaned[:800]}")
+    return "\n".join(lines)
+
 @app.post("/ask")
 def ask(
     req: Optional[AskRequest] = None,
@@ -965,6 +981,9 @@ def ask(
         print(f"\n=== Processing query: {question} ===")
 
         keywords = extract_keywords_with_llm(question)
+        if not keywords or (len(keywords) == 1 and keywords[0].startswith("Error")):
+            print("[KEYWORDS] LLM unavailable, using raw query as fallback")
+            keywords = question.lower().split()
         filtered_keywords = normalize_extracted_keywords(keywords, db_type)
 
         if filtered_keywords:
@@ -1030,13 +1049,18 @@ def ask(
         answer = ask_openai(question, explanation_context)
         print(f"[LLM] Response: {answer[:100] if answer else 'None'}...")
         
-        if not answer:
-            print("[ERROR] ask_openai returned empty/None!")
-            answer = "Unable to generate explanation."
-        
+        offline_mode = False
+        if not answer or answer.startswith("Error:"):
+            if answer:
+                print(f"[OFFLINE] OpenAI error: {answer[:80]}")
+            else:
+                print("[ERROR] ask_openai returned empty/None!")
+            answer = build_local_explanation(commands if commands else [], doc_context, normalized_input)
+            offline_mode = True
+
         conversation.append({"role": "user", "content": question})
         conversation.append({"role": "assistant", "content": answer})
-        
+
         # Step 6: Build and return unified response
         response = {
             "type": "response",
@@ -1044,7 +1068,8 @@ def ask(
             "has_commands": bool(commands),
             "explanation": answer,
             "count": len(commands) if commands else 0,
-            "results": commands if commands else []
+            "results": commands if commands else [],
+            "offline": offline_mode
         }
         print(f"[SUCCESS] Response prepared with explanation length: {len(answer) if answer else 0}")
         print(f"[/ask] done total={ts() - t0:.3f}s", flush=True)

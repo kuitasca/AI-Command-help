@@ -6,6 +6,8 @@ RAG Command Help v6 - Improved pipeline with accurate command matching + vector 
 - OpenAI API integration for explanations with rich context
 """
 from __future__ import annotations
+import ctypes
+import signal
 import os
 import re
 import sys
@@ -41,6 +43,21 @@ import time
 
 def ts():
     return time.perf_counter()
+######################################################
+# Parent process dies => we exit too (watchdog) LINUX
+# ####################################################
+def enable_parent_death_signal():
+    if sys.platform.startswith("linux"):
+        libc = ctypes.CDLL("libc.so.6")
+        PR_SET_PDEATHSIG = 1
+        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+        # Race-condition check:
+        # parent may have died before prctl was set
+        if os.getppid() == 1:
+            os._exit(1)
+
+
 ############################################
 # SETTINGS
 ############################################
@@ -1217,7 +1234,5 @@ if __name__ == "__main__":
     print(f"✓ Server starting with model: {OPENAI_MODEL}")
     print(f"✓ API Key configured", flush=True)
     
-    #config = uvicorn.Config(app, host="127.0.0.1", port=7432, log_level="info")
-    #SERVER = uvicorn.Server(config)
-    #SERVER.run()
+    enable_parent_death_signal() # Ensure we exit if parent process dies (Linux)
     raise SystemExit(main())

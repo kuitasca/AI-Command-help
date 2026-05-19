@@ -4,3 +4,5 @@ commands.json
 out_commands.txt
 /__pycache__
 /vector_db
+/build
+/dist

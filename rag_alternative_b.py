@@ -640,6 +640,25 @@ def save_matches_to_file(result, filename):
         print(f"Error writing to file: {e}")
 
 ############################################
+# URL RESOLVER - Fix relative doc URLs in LLM responses
+############################################
+
+# def resolve_doc_urls(text: str) -> str:
+#     """Rewrite relative doc URLs in LLM markdown responses to absolute local paths."""
+#     doc_root_url = DOC_ROOT.replace("\\", "/")
+
+#     def replace_url(m):
+#         label = m.group(1)
+#         url = m.group(2)
+#         # Leave already-absolute URLs alone
+#         if re.match(r'^(https?://|file://|/|[A-Za-z]:[/\\\\])', url):
+#             return m.group(0)
+#         abs_path = f"{doc_root_url}/{url}"
+#         return f"[{label}]({abs_path})"
+
+#     return re.sub(r'\[([^\]]+)\]\(([^)]+)\)', replace_url, text)
+
+############################################
 # OPENAI HELPER - Ask OpenAI for explanations
 ############################################
 
@@ -688,7 +707,24 @@ def ask_openai(question, context):
         )
         response.raise_for_status()  # Raise exception for bad status codes
         data = response.json()
-        return data["choices"][0]["message"]["content"]
+        #return data["choices"][0]["message"]["content"]
+        answer = data["choices"][0]["message"]["content"]
+
+        if context:
+            pairs = re.findall(r'Command:\s*(.+)\nSyntax:[^\n]*\nDoc:\s*(.+)', context)
+            refs = []
+            seen = set()
+            for cmd, url in pairs:
+                url = url.strip()
+                if url and url.lower() != "noop" and url not in seen:
+                    seen.add(url)
+                    if url not in answer:
+                        label = f"{cmd.strip()} documentation"
+                        refs.append(f"[{label}]({url})")
+            if refs:
+                answer += "\n\n**Reference:** " + " | ".join(refs)
+
+        return answer
     except requests.exceptions.ConnectionError as e:
         print(f"Connection error to OpenAI: {e}")
         return f"Error: Could not reach OpenAI API server. Check your internet connection."
@@ -1107,7 +1143,9 @@ def ask(
                 print("[ERROR] ask_openai returned empty/None!")
             answer = build_local_explanation(commands, doc_context, normalized_input)
             offline_mode = True
-
+        
+        #answer = resolve_doc_urls(answer)
+        
         conversation.append({"role": "user", "content": question})
         conversation.append({"role": "assistant", "content": answer})
 
